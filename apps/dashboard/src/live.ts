@@ -1,5 +1,6 @@
 import { useEffect, useReducer } from "react";
 import { dashboardToken } from "./api";
+import { money, nyTime } from "./format";
 import type { LiveMessage, LivePortfolio, Quote } from "./types";
 
 export type Connection = "connecting" | "open" | "closed";
@@ -41,6 +42,14 @@ export function liveReducer(state: LiveState, action: LiveAction): LiveState {
     error: m.feed.error,
     lastUpdate: m.at ?? state.lastUpdate,
   };
+}
+
+/** "$450 of it at the Tue 3:26 PM sync's prices": the part of the live value that isn't live (options aren't
+ * streamed, and a holding without a trade since keeps the broker's price), so a gap from Fidelity's figure
+ * between syncs has an explanation. Nothing when it's all live. */
+export function atSyncNote(p: LivePortfolio | null | undefined): string | null {
+  if (!p?.synced_at || p.at_sync == null || Math.abs(p.at_sync) < 1) return null;
+  return `${money(p.at_sync)} of it at the ${nyTime(p.synced_at)} sync's prices`;
 }
 
 /** One WebSocket per tab with exponential-backoff reconnect. */

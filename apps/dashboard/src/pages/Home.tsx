@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useApi } from "../api";
 import { Card, Delta, Empty, ErrorBanner, Stat } from "../components/ui";
 import { money, nyTime, signedMoney, timeAgo } from "../format";
-import type { LiveState } from "../live";
+import { atSyncNote, type LiveState } from "../live";
 import {
   isOption,
   type MarketRegime,
@@ -124,7 +124,7 @@ export default function Home({ live, pendingApprovals }: { live: LiveState; pend
         <Stat
           label="Account value"
           value={lp ? money(lp.value) : money(portfolio.data?.total_value)}
-          sub={lp ? <><Delta value={lp.day_pnl} kind="money" /> today (<Delta value={lp.day_pnl_pct} />)</> : <a href="#/portfolio">Portfolio</a>}
+          sub={lp ? <><Delta value={lp.day_pnl} kind="money" /> today (<Delta value={lp.day_pnl_pct} />){atSyncNote(lp) && <><br />{atSyncNote(lp)}</>}</> : <a href="#/portfolio">Portfolio</a>}
         />
         <Stat
           label="Total P&L"

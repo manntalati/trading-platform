@@ -56,6 +56,14 @@ describe("Rail", () => {
     expect(screen.getByRole("link", { name: "Open Account" })).toHaveAttribute("href", "#/portfolio");
   });
 
+  it("heads the account with its live value, the same as the Home and Portfolio tiles", async () => {
+    render(<Rail live={{ value: 25150, day_pnl: 150, day_pnl_pct: 0.006, at_sync: 300, synced_at: "2026-01-09T15:30:00Z" }} />);
+    const account = screen.getByRole("region", { name: "Account" });
+    expect(await screen.findByText("$25,150")).toBeInTheDocument(); // live, in the header
+    expect(account).toHaveTextContent("Fidelity (demo) …1234 at the sync$25,000"); // the broker's own figure
+    expect(account).toHaveTextContent("Today+$150");
+  });
+
   it("says it is loading, or that a request failed, instead of claiming there is nothing", async () => {
     let answer: (r: Response) => void = () => {};
     vi.stubGlobal(

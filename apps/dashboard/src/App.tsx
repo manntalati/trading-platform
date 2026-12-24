@@ -202,7 +202,7 @@ export default function App() {
             an auto-approval you configured) approved. Ideas are research prompts, not advice.
           </footer>
         </main>
-        {railShown && <Rail />}
+        {railShown && <Rail live={live.portfolio} />}
       </div>
     </div>
   );

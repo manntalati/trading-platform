@@ -1,4 +1,4 @@
-import { initialLive, liveReducer } from "./live";
+import { atSyncNote, initialLive, liveReducer } from "./live";
 import type { LiveMessage } from "./types";
 
 const quote = (symbol: string, price: number) => ({
@@ -44,5 +44,20 @@ describe("liveReducer", () => {
       message: { type: "update", quotes: [], portfolio: null, feed: { source: "alpaca", error: "auth failed" } },
     });
     expect(errored.error).toBe("auth failed");
+  });
+});
+
+describe("atSyncNote", () => {
+  const value = { value: 25000, day_pnl: 120, day_pnl_pct: 0.005 };
+
+  it("says how much of the value is still at the sync's prices, and when that was", () => {
+    // Friday 9 January 2026, 3:26 PM in New York
+    expect(atSyncNote({ ...value, at_sync: 450, synced_at: "2026-01-09T20:26:00Z" })).toBe("$450.00 of it at the Fri 3:26 PM sync's prices");
+  });
+
+  it("says nothing when it's all live, or the server is older and doesn't say", () => {
+    expect(atSyncNote({ ...value, at_sync: 0.4, synced_at: "2026-01-09T20:26:00Z" })).toBeNull();
+    expect(atSyncNote(value)).toBeNull();
+    expect(atSyncNote(null)).toBeNull();
   });
 });

@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 
 from tp_api.app import QuoteMode, build_hub, update_hub_portfolio
-from tp_api.live import LiveHub, Position, Tick
+from tp_api.live import FakeQuoteSource, LiveHub, Position, Tick, _parse_time
 from tp_broker.fake import FakeBroker
 from tp_broker.jobs import run_sync
 from tp_core.bars import load_bars
@@ -100,4 +100,47 @@ def test_a_holding_without_a_close_still_counts_in_the_value() -> None:
     hub = LiveHub(Silent(), ["XYZ"], prev_close={}, positions=[Position("XYZ", 10, 50.0)],
                   static_value=1000.0)  # fmt: skip
     hub.latest["XYZ"] = Tick("XYZ", 52.0, SYNCED)
-    assert hub.portfolio_value() == {"value": 1520.0, "day_pnl": 0.0, "day_pnl_pct": 0.0}
+    live = hub.portfolio_value()
+    assert live["value"] == 1520.0
+    assert live["day_pnl"] == 0.0
+    assert live["at_sync"] == 0.0  # priced live
+
+
+def test_a_trade_from_before_the_sync_loses_to_the_sync_s_price(lake_root: Path) -> None:
+    """A thin name that hasn't traded on the feed since the sync, or the feed's hours ended
+    before it: the broker's newer price stands, so the value is the broker's to the cent."""
+    hub = build_hub(settings_for(lake_root), QuoteMode.fake)
+    assert hub is not None
+    assert hub.marked_at == SYNCED
+    total = latest_snapshot(Lake(lake_root)).total_value
+    aapl = next(p for p in hub.positions if p.symbol == "AAPL")
+
+    hub.latest["AAPL"] = Tick("AAPL", aapl.mark - 5.0, SYNCED - timedelta(hours=2))
+    stale = hub.portfolio_value()
+    assert stale["value"] == pytest.approx(total)  # the old trade doesn't move it
+    assert hub.price(aapl) == (aapl.mark, False)
+
+    hub.latest["AAPL"] = Tick("AAPL", aapl.mark - 5.0, SYNCED + timedelta(minutes=1))
+    assert hub.portfolio_value()["value"] == pytest.approx(total - 5.0 * aapl.quantity)
+
+
+def test_the_value_says_how_much_is_still_at_the_sync_s_prices() -> None:
+    hub = LiveHub(FakeQuoteSource({}), ["XYZ", "ABC"], prev_close={}, positions=[])
+    held = [Position("XYZ", 10, 50.0), Position("ABC", 4, 25.0)]
+    # $1,000 cash and a $300 option, held at the sync's price; two stocks valued live
+    hub.set_portfolio(held, 1300.0, "snap", held_value=300.0, marked_at=SYNCED)
+    hub.latest["XYZ"] = Tick("XYZ", 51.0, SYNCED + timedelta(minutes=5))
+    live = hub.portfolio_value()
+    assert live["value"] == pytest.approx(1300.0 + 510.0 + 100.0)
+    assert live["at_sync"] == pytest.approx(300.0 + 100.0)  # the option, and ABC: no trade since
+    assert live["synced_at"] == SYNCED.isoformat()
+
+
+def test_the_stream_s_trade_time_is_the_trade_s_own() -> None:
+    class Stamp:  # the raw stream's msgpack Timestamp
+        def to_datetime(self) -> datetime:
+            return SYNCED
+
+    assert _parse_time(Stamp()) == SYNCED
+    assert _parse_time("2024-07-16T18:00:00Z") == SYNCED
+    assert _parse_time("2024-07-16T18:00:00") == SYNCED  # no zone: UTC, still comparable
