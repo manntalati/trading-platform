@@ -39,6 +39,7 @@ from tp_ingest.sources.base import (
     NEWS_COLUMNS,
     OPTION_BAR_COLUMNS,
     OPTION_CONTRACT_COLUMNS,
+    OPTION_INTRADAY_COLUMNS,
     OPTION_QUOTE_COLUMNS,
     UNDERLYING_COLUMNS,
     StrikeRange,
@@ -288,6 +289,47 @@ class AlpacaSource:
         )
         raw = cast(dict[str, list[dict[str, Any]]], self._options.get_option_bars(request))
         return option_bars_from_raw(raw)
+
+    def option_intraday_bars(
+        self, contracts: Sequence[str], start: date, end: date, minutes: int = 5
+    ) -> pd.DataFrame:
+        if not contracts:
+            return option_intraday_bars_from_raw({})
+        end_at = min(
+            datetime.combine(end, time(16), tzinfo=NEW_YORK), datetime.now(UTC) - _SIP_DELAY
+        )
+        request = OptionBarsRequest(
+            symbol_or_symbols=list(contracts),
+            timeframe=TimeFrame(minutes, TimeFrameUnit.Minute),
+            start=datetime.combine(start, time(9, 30), tzinfo=NEW_YORK),
+            end=end_at,
+        )
+        raw = cast(dict[str, list[dict[str, Any]]], self._options.get_option_bars(request))
+        return option_intraday_bars_from_raw(raw)
+
+
+def option_intraday_bars_from_raw(raw: dict[str, list[dict[str, Any]]]) -> pd.DataFrame:
+    """Map ``{OCC: [{t, o, h, l, c, v, n, vw}, ...]}`` to ``OPTION_INTRADAY_COLUMNS``, each bar
+    stamped at its start in UTC."""
+    rows = [
+        {
+            "contract": contract,
+            "timestamp": pd.Timestamp(bar["t"]).tz_convert(UTC),
+            "open": bar.get("o"),
+            "high": bar.get("h"),
+            "low": bar.get("l"),
+            "close": bar.get("c"),
+            "volume": bar.get("v"),
+            "trade_count": bar.get("n"),
+            "vwap": bar.get("vw"),
+        }
+        for contract, bars in raw.items()
+        for bar in bars
+    ]
+    df = pd.DataFrame(rows, columns=list(OPTION_INTRADAY_COLUMNS))
+    for col in ("open", "high", "low", "close", "volume", "trade_count", "vwap"):
+        df[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
+    return df
 
 
 def listed_from_raw(contracts: list[dict[str, Any]]) -> pd.DataFrame:

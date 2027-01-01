@@ -360,6 +360,46 @@ def options_history(
         raise typer.Exit(code=1)
 
 
+@options_app.command("intraday")
+def options_intraday(
+    underlyings: Annotated[str, typer.Option(help="Comma-separated.")] = "SPY,QQQ",
+    start: Annotated[
+        str | None, typer.Option(help="First expiry (YYYY-MM-DD); default February 2024.")
+    ] = None,
+    band: Annotated[
+        float, typer.Option(min=0.005, max=0.2, help="Strikes within this share of the money.")
+    ] = 0.04,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Five-minute bars of every contract near the money for each expiry, over its last two
+    sessions (1DTE and 0DTE): the data for strategy 18's spreads (tp-backtest research
+    short-dte). Only expiries not stored yet; Alpaca has option bars from February 2024. The
+    first run for SPY and QQQ is a few thousand requests: about half an hour."""
+    from datetime import date as _date
+
+    from tp_ingest.jobs.option_intraday import START, run_option_intraday
+    from tp_ingest.sources.base import OptionIntradaySource
+
+    _setup_logging(verbose)
+    settings = Settings()
+    lake = Lake(settings.data_root)
+    names = [u.strip().upper() for u in underlyings.split(",") if u.strip()]
+    first = _date.fromisoformat(start) if start else START
+    result = run_option_intraday(
+        lake,
+        cast(OptionIntradaySource, make_source(SourceName.alpaca, settings)),
+        names,
+        now=now_utc(),
+        start=first,
+        band=band,
+    )
+    typer.echo(result.summary())
+    for what, error in result.errors.items():
+        typer.echo(f"  FAILED {what}: {error}")
+    if not result.ok:
+        raise typer.Exit(code=1)
+
+
 class MacroSourceName(StrEnum):
     auto = "auto"
     fred_api = "fred-api"

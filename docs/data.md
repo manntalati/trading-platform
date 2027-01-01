@@ -219,6 +219,25 @@ split until the contract at fault is found, so it can't cost the others their ba
 trade has no bar, and a close can sit anywhere inside the spread, so the backtest still charges
 half a spread each way on them. The scheduler runs it on Saturdays before the calibration.
 
+## Short-dated option bars (for strategy 18)
+
+`tp-data options intraday` fetches the 5-minute bars of SPY's and QQQ's contracts for each expiry
+from February 2024 (when Alpaca's option history starts): every contract listed for the expiry
+with a strike within 4% (`--band`) of the close two sessions before it, calls and puts, over the
+expiry's last two sessions (the 1DTE session before it and the 0DTE day itself). The contracts
+endpoint is asked once a month and side; the bars endpoint 100 contracts a request.
+
+| Path | What |
+|---|---|
+| `raw/alpaca/option_bars_5m/ingest_date=.../run-*.parquet` | the bars as fetched (immutable) |
+| `clean/option_bars_5m/underlying=SPY/expiration=YYYY-MM-DD/part.parquet` | one expiry: contract, strike, right, each bar's start (UTC), open, high, low, close, volume, trades, VWAP |
+| `clean/option_bars_5m/underlying=SPY/_unlisted.json` | sessions without an expiry (not asked again) |
+
+An expiry already stored is skipped, so after the first run (a few thousand requests, about half
+an hour for both) it only adds the sessions since. An expiry whose bars failed is left out and
+fetched on the next run. Like the daily option bars these are trades: an interval without a trade
+has no bar, and the backtest charges a cent a leg each way over the trade price.
+
 ## Macro series (VIX and Treasury yields)
 
 `tp-data macro daily` downloads five daily series and keeps them like the bars: one immutable raw

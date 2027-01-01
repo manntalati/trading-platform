@@ -167,6 +167,37 @@ class OptionHistorySource(Protocol):
         ...
 
 
+OPTION_INTRADAY_COLUMNS = (
+    "contract",
+    "timestamp",  # the bar's start, UTC
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "trade_count",
+    "vwap",
+)
+
+
+class OptionIntradaySource(Protocol):
+    """Past short-dated contracts and their intraday bars (``tp-data options intraday``)."""
+
+    def listed_contracts(
+        self, underlying: str, *, right: str, expiration: tuple[date, date], strikes: StrikeRange
+    ) -> pd.DataFrame:
+        """As ``OptionHistorySource.listed_contracts``."""
+        ...
+
+    def option_intraday_bars(
+        self, contracts: Sequence[str], start: date, end: date, minutes: int = 5
+    ) -> pd.DataFrame:
+        """``minutes``-minute bars of ``contracts`` (at most 100) over the sessions from
+        ``start`` to ``end``; ``OPTION_INTRADAY_COLUMNS``. An interval without a trade has
+        no bar."""
+        ...
+
+
 class FullSource(MarketDataSource, OptionsSource, IntradaySource, Protocol):
     """Bars, corporate actions and options from one vendor (Alpaca and the fake both are)."""
 

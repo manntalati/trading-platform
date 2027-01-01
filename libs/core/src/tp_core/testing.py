@@ -6,9 +6,10 @@ import math
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 
+import numpy as np
 import pandas as pd
 
-from tp_core.calendar import session_midnight_utc, sessions
+from tp_core.calendar import previous_session, session_close, session_midnight_utc, sessions
 from tp_core.schemas import RAW_CORPORATE_ACTIONS_SCHEMA, conform
 
 T0 = datetime(2024, 7, 1, 22, 0, tzinfo=UTC)
@@ -227,3 +228,51 @@ def synthetic_submissions(cik: int, quarters: list[tuple[int, int]]) -> dict[str
             "files": [],
         },
     }
+
+
+def intraday_option_bars(
+    stock: pd.DataFrame, expiry: date, vol: float, *, strikes: int = 20, rate: float = 0.04
+) -> pd.DataFrame:
+    """Every contract of ``expiry`` with a $1 strike within ``strikes`` dollars of the close
+    before its last two sessions, traded in every 5-minute bar of ``stock`` (``symbol``,
+    ``timestamp``, ``session``, ``open``, ``close``) over them, at its Black-Scholes value at
+    ``vol`` on the bar's open and close (``tp_core.option_intraday.COLUMNS`` and ``session``)."""
+    from tp_core.greeks import price_array
+    from tp_core.occ import format_occ
+
+    year = 365 * 24 * 3600
+    pair = (previous_session(expiry), expiry)
+    bars = stock[stock["session"].isin(pair)]
+    symbol = str(stock["symbol"].iloc[0])
+    ref = stock[stock["session"] < pair[0]]["close"]
+    mid = round(float(ref.iloc[-1] if len(ref) else bars["open"].iloc[0]))
+    end = session_close(expiry)
+    start = pd.to_datetime(bars["timestamp"], utc=True)
+    t_open = (end - start).dt.total_seconds().to_numpy() / year
+    t_close = np.maximum(t_open - 300 / year, 1e-9)
+    rows = []
+    for right in ("C", "P"):
+        for k in np.arange(mid - strikes, mid + strikes + 1.0, 1.0):
+            call = right == "C"
+            po = price_array(bars["open"].to_numpy(), k, t_open, vol, call, rate)
+            pc = price_array(bars["close"].to_numpy(), k, t_close, vol, call, rate)
+            rows.append(
+                pd.DataFrame(
+                    {
+                        "contract": format_occ(symbol, expiry, right, float(k)),
+                        "underlying": symbol,
+                        "expiration": expiry,
+                        "strike": float(k),
+                        "right": right,
+                        "timestamp": start.to_numpy(),
+                        "session": bars["session"].to_numpy(),
+                        "open": np.maximum(np.round(po, 2), 0.01),
+                        "close": np.maximum(np.round(pc, 2), 0.01),
+                    }
+                )
+            )
+    out = pd.concat(rows, ignore_index=True)
+    hi, lo = out[["open", "close"]].max(axis=1), out[["open", "close"]].min(axis=1)
+    return out.assign(
+        high=hi, low=lo, volume=10.0, trade_count=3.0, vwap=out["close"], ingested_at=T0
+    )
