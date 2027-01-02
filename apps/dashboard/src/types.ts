@@ -15,6 +15,8 @@ export interface LivePortfolio {
   value: number;
   day_pnl: number;
   day_pnl_pct: Num;
+  at_sync?: number; // how much of the value is still at the last sync's prices: options, holdings without a trade since
+  synced_at?: string | null; // when the broker priced the holdings
 }
 
 export interface LiveMessage {
