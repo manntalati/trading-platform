@@ -7,10 +7,12 @@ tp-backtest research open-ema         # the first 5-minute candle against the 12
                                       # tickers to trade it on
 tp-backtest research stress-dip-calls # strategy 16: 1-3 session calls on index-fund dips when
                                       # the VIX says the market is stressed
+tp-backtest research short-dte        # strategy 18: 0DTE and 1DTE vertical spreads on SPY and
+                                      # QQQ, bullish or bearish, on real 5-minute option bars
 
-Each prints the plan's tear sheet next to its benchmark (open-ema and stress-dip-calls print
-their studies and keep them under reports/research/). These are for looking, before a strategy
-earns an engine version and the validation gate.
+Each prints the plan's tear sheet next to its benchmark (open-ema, stress-dip-calls and
+short-dte print their studies and keep them under reports/research/). These are for looking,
+before a strategy earns an engine version and the validation gate.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import Annotated, Any
 import pandas as pd
 import typer
 
-from tp_core import metrics, option_history
+from tp_core import metrics, option_history, option_intraday
 from tp_core.bars import close_matrix, load_bars, missing_symbols
 from tp_core.config import Settings, load_universes
 from tp_core.intraday import intraday_symbols, load_intraday
@@ -31,7 +33,7 @@ from tp_core.portfolio import Classifier
 from tp_core.reference import LakeReference
 from tp_core.storage import Lake, write_json
 from tp_core.volatility import iv_history
-from tp_strategies.library import open_ema, orb, pairs, stress_dip, vrp
+from tp_strategies.library import open_ema, orb, pairs, short_dte, stress_dip, vrp
 from tp_strategies.library.xs_momentum import LARGE_CAPS
 
 app = typer.Typer(
@@ -523,4 +525,140 @@ def research_stress_dip(
         typer.echo(json.dumps(out, indent=2, default=str))
         return
     typer.echo(stress_dip_report(out))
+    typer.echo(f"\n(kept in {path})")
+
+
+# -- strategy 18 ----------------------------------------------------------------------------------
+
+SDTE_HEAD = (
+    f"{'':44}{'trades':>7}{'bull':>6}{'won':>6}{'mean $':>8}{'worst $':>9}{'R':>7}{'Sharpe':>8}"
+    f"{'total $':>9}{'max DD $':>10}"
+)
+SIGNAL_NAMES = {
+    "trend": "the morning's trend",
+    "fade": "against the morning's trend",
+    "gap": "the overnight gap",
+    "ema": "first candle vs the 12 EMA",
+    "ma50": "above or below the 50-day",
+    "ma200": "above or below the 200-day",
+    "bull": "always bullish (control)",
+    "bear": "always bearish (control)",
+}
+
+
+def _sdte_row(name: str, st: dict[str, Any] | None) -> str:
+    if not st or not st.get("trades"):
+        return f"{name[:43]:44}{'no trades':>16}"
+    sharpe = f"{st['sharpe']:.2f}" if st.get("sharpe") is not None else "—"
+    return (
+        f"{name[:43]:44}{st['trades']:>7}{st['bullish']:>6.0%}{st['win_rate']:>6.0%}"
+        f"{st['mean']:>+8.1f}{st['worst']:>+9.0f}{st['mean_r']:>+7.2f}{sharpe:>8}"
+        f"{st['total']:>+9.0f}{st['max_drawdown']:>+10.0f}"
+    )
+
+
+def short_dte_report(out: dict[str, Any]) -> str:
+    """The study in words and tables (``short_dte.study``)."""
+    lines: list[str] = ["0DTE and 1DTE vertical spreads (strategy 18)", ""]
+    for symbol, books in out["underlyings"].items():
+        for label, b in books.items():
+            if not b.get("start"):
+                lines += [f"{symbol} {label}: no sessions with both legs' bars", ""]
+                continue
+            lines += [
+                f"== {symbol} {label}: {b['sessions']} sessions, {b['start']} to {b['end']}; "
+                f"test: the sessions from {b['test_from']} (no choice below looked at them)",
+                "",
+            ]
+            for kind, std in b["standard"].items():
+                lines += [f"The standard {kind} spread: {std['config']}", SDTE_HEAD]
+                for sig, parts in std["signals"].items():
+                    lines.append(_sdte_row(f"{SIGNAL_NAMES[sig]}, test", parts["test"]))
+                lines.append("")
+            ch = b["chosen"]
+            if ch.get("fallback"):
+                lines.append(
+                    f"No combination had {short_dte.MIN_TRADES} training trades: the standard "
+                    "credit spread, under the morning's trend, stands in"
+                )
+            lines += [
+                f"Chosen on the training sessions: {ch['config']}",
+                SDTE_HEAD,
+                _sdte_row("chosen, train", ch["train"]),
+                _sdte_row("chosen, test", ch["test"]),
+                *(_sdte_row(f"same spread, {SIGNAL_NAMES[k]}", v)
+                  for k, v in ch["controls"].items()),
+            ]  # fmt: skip
+            dsr = ch.get("deflated")
+            if dsr:
+                lines.append(
+                    f"    {dsr['trials']} combinations tried: the best training Sharpe a search "
+                    f"that size finds by luck is {dsr['threshold']:.2f}; the chosen one's "
+                    f"{dsr['train_sharpe']:.2f} beats luck with probability "
+                    f"{dsr['probability']:.0%}"
+                )
+            lines += ["", "Costs (test)", *(_sdte_row(k, v) for k, v in b["costs"].items())]
+            if b.get("timing"):
+                lines += [
+                    "",
+                    "Entry time (test)",
+                    *(_sdte_row(k, v) for k, v in b["timing"].items()),
+                ]
+            lines += [
+                "",
+                "By year (all sessions)",
+                *(_sdte_row(k, v) for k, v in b["by_year"].items()),
+            ]
+            lines += [
+                "",
+                "By the VIX at the previous close (all sessions)",
+                *(_sdte_row(f"VIX {k}", v) for k, v in b["by_vix"].items()),
+                "",
+            ]
+    lines.append(
+        "One spread (one contract a leg) a trade, at most one a day. Dollars after costs; R: the "
+        "return on the most the spread could lose; Sharpe of the daily R, a day without a trade "
+        "as nothing; max DD: the deepest fall of the running total. Fills at trades, not quotes, "
+        "plus the leg cost. A backtest, not a promise."
+    )
+    return "\n".join(lines)
+
+
+@app.command("short-dte")
+def research_short_dte(
+    underlyings: Annotated[str, typer.Option(help="Comma-separated.")] = "SPY,QQQ",
+    leg_cost: Annotated[
+        float, typer.Option(help="Dollars a share per leg each way, over the trade price.")
+    ] = 0.01,
+    fee: Annotated[float, typer.Option(help="Dollars per contract each way.")] = 0.65,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the study as JSON.")] = False,
+) -> None:
+    """0DTE and 1DTE vertical spreads on SPY and QQQ, bullish (put credit, call debit) or bearish
+    (call credit, put debit), on stored 5-minute option bars: each direction rule against
+    always-bullish and always-bearish, the structure, strikes and exits chosen on the earlier
+    sessions and judged on the later, costs, entry times, years and the VIX. Get the data
+    first: tp-data bars intraday --symbols SPY,QQQ --days 750 --resume, then tp-data options
+    intraday (and tp-data macro backfill for the VIX)."""
+    settings = Settings()
+    lake = Lake(settings.data_root)
+    names = [u.strip().upper() for u in underlyings.split(",") if u.strip()]
+    inputs = {}
+    for name in names:
+        if not option_intraday.stored_expiries(lake, name):
+            typer.echo(f"no 5-minute option bars of {name}: tp-data options intraday")
+            raise typer.Exit(code=2)
+        u = short_dte.load_underlying(lake, name)
+        if u.stock.empty:
+            typer.echo(f"no 5-minute bars of {name}: tp-data bars intraday --symbols {name} "
+                       "--days 750 --resume")  # fmt: skip
+            raise typer.Exit(code=2)
+        inputs[name] = (u, short_dte.lake_chains(lake, u))
+    out = short_dte.study(inputs, short_dte.Config(leg_cost=leg_cost, fee=fee))
+    path = write_json(
+        out, lake.reports_dir("research") / f"short_dte-{datetime.now(UTC):%Y%m%d-%H%M}.json"
+    )
+    if as_json:
+        typer.echo(json.dumps(out, indent=2, default=str))
+        return
+    typer.echo(short_dte_report(out))
     typer.echo(f"\n(kept in {path})")
