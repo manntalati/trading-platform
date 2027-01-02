@@ -6,7 +6,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from tp_core import option_intraday
+from tp_core.calendar import previous_session
+from tp_core.intraday import load_intraday
 from tp_core.storage import Lake
+from tp_core.testing import intraday_option_bars
 from tp_ingest.jobs.bars import run_backfill
 from tp_ingest.jobs.intraday import run_intraday
 from tp_ingest.jobs.macro import run_backfill as macro_backfill
@@ -72,3 +76,27 @@ def test_open_ema_study_and_report(root: Path) -> None:
     assert list((root / "reports" / "research").glob("open_ema-*.json"))
     bad = runner.invoke(app, ["research", "open-ema", "--ema", "10"])
     assert bad.exit_code != 0
+
+
+def test_short_dte_study_and_report(root: Path) -> None:
+    lake = Lake(root)
+    stock = load_intraday(lake, ["SPY"])
+    days = sorted(set(stock["session"]))
+    for expiry in days[2:]:
+        if previous_session(expiry) in days:
+            option_intraday.save_expiry(
+                lake, "SPY", expiry, intraday_option_bars(stock, expiry, 0.16)
+            )
+    missing = runner.invoke(app, ["research", "short-dte"])  # QQQ has no option bars
+    assert missing.exit_code == 2
+    assert "tp-data options intraday" in missing.output
+
+    out = runner.invoke(app, ["research", "short-dte", "--underlyings", "SPY"])
+    assert out.exit_code == 0, out.output
+    assert "== SPY 0DTE" in out.output
+    assert "== SPY 1DTE" in out.output
+    assert "The standard credit spread: 0DTE credit spread at 10:00" in out.output
+    assert "always bearish (control), test" in out.output
+    assert "Chosen on the training sessions" in out.output
+    assert "Entry time (test)" in out.output
+    assert list((root / "reports" / "research").glob("short_dte-*.json"))

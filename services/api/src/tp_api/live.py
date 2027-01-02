@@ -18,7 +18,7 @@ import random
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Protocol
 
 log = logging.getLogger(__name__)
@@ -134,19 +134,27 @@ def _put_nowait(queue: asyncio.Queue[Tick], tick: Tick) -> None:
 
 
 def _parse_time(value: Any) -> datetime:
+    """A trade's time, aware (it is compared with the sync's): the raw stream sends a msgpack
+    Timestamp, the trade's own time."""
+    if hasattr(value, "to_datetime"):
+        value = value.to_datetime()
+    when: datetime
     if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return datetime.now(UTC)
+        when = value
+    else:
+        try:
+            when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return datetime.now(UTC)
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
 @dataclass
 class Position:
     symbol: str
     quantity: float
-    prev_close: float  # last close in the lake: the reference for today's P&L
+    mark: float  # the price the account's value was taken at: the broker's, at the sync
+    prev_close: float | None = None  # the last close before today: the reference for today's P&L
 
 
 class LiveHub:
@@ -167,6 +175,10 @@ class LiveHub:
         self.prev_close = dict(prev_close)
         self.positions = positions
         self.static_value = static_value  # cash + holdings without a live price
+        self.held_value = 0.0  # those holdings alone (options, anything unpriced), at the sync
+        self.marked_at: datetime | None = None  # when the broker priced the holdings: the sync
+        self.closes_day: date | None = None  # the day prev_close is the close before
+        self.closes_at: datetime | None = None  # when they were read from the lake
         self.interval = interval
         self.latest: dict[str, Tick] = {}
         self._dirty: set[str] = set()
@@ -175,13 +187,33 @@ class LiveHub:
         self.error: str | None = None
         self.portfolio_as_of: object = None  # the snapshot the positions come from
 
-    def set_portfolio(self, positions: list[Position], static_value: float, as_of: object) -> None:
+    def set_portfolio(
+        self,
+        positions: list[Position],
+        static_value: float,
+        as_of: object,
+        *,
+        held_value: float = 0.0,
+        marked_at: datetime | None = None,
+    ) -> None:
         """New positions after a brokerage sync (symbols already streamed stay live; others are
         valued at the broker's price until the next restart)."""
         self.positions = positions
         self.static_value = static_value
+        self.held_value = held_value
+        self.marked_at = marked_at
         self.portfolio_as_of = as_of
         self._dirty |= {p.symbol for p in positions}  # push the new total on the next tick
+
+    def set_closes(self, closes: Mapping[str, float], day: date, at: datetime) -> None:
+        """The reference closes for ``day``: each symbol's last close before it, for the day's
+        change and P&L."""
+        self.prev_close.update(closes)
+        self.closes_day = day
+        self.closes_at = at
+        for p in self.positions:
+            p.prev_close = self.prev_close.get(p.symbol)
+        self._dirty |= set(self.symbols) | {p.symbol for p in self.positions}
 
     # -- lifecycle --------------------------------------------------------------------------------
 
@@ -256,19 +288,37 @@ class LiveHub:
             "live": tick is not None,
         }
 
+    def price(self, p: Position) -> tuple[float, bool]:
+        """A holding's price now, and whether it is live: its last trade if that is newer than the
+        sync, else the broker's own price from the sync. An older trade loses to the sync's price
+        (a thin name that hasn't traded on the feed since, or after the feed's hours end)."""
+        tick = self.latest.get(p.symbol)
+        if tick is None or (self.marked_at is not None and tick.at < self.marked_at):
+            return p.mark, False
+        return tick.price, True
+
     def portfolio_value(self) -> dict[str, Any]:
+        """The account's value now: the broker's value at the sync, with each streamed holding
+        moved from the price it was valued at then to its live price. Today's P&L is each
+        holding's move from yesterday's close. ``at_sync`` is how much of the value is still at
+        the sync's prices: options, and holdings without a trade since."""
         value = self.static_value
+        held = self.held_value
         day_pnl = 0.0
         for p in self.positions:
-            tick = self.latest.get(p.symbol)
-            price = tick.price if tick else p.prev_close
+            price, live = self.price(p)
             value += p.quantity * price
-            day_pnl += p.quantity * (price - p.prev_close)
+            if not live:
+                held += p.quantity * price
+            if p.prev_close is not None:
+                day_pnl += p.quantity * (price - p.prev_close)
         base = value - day_pnl
         return {
             "value": value,
             "day_pnl": day_pnl,
             "day_pnl_pct": day_pnl / base if base else None,
+            "at_sync": held,
+            "synced_at": self.marked_at.isoformat() if self.marked_at else None,
         }
 
     def message(self, symbols: set[str]) -> dict[str, Any]:

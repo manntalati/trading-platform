@@ -15,6 +15,12 @@ here, and what to distrust in the results.
 | Smile and term structure | real | assumed: flat unless modelled, which matters most for out-of-the-money puts (the skew) |
 | Good for | checking a rule's contract choice and costs on real quotes | long-history studies of systematic premium selling (strategy 9) |
 
+A third source, for contracts that expire within a day or two: Alpaca's 5-minute option bars
+(trades, from February 2024; `tp-data options intraday`, [data.md](data.md#short-dated-option-bars-for-strategy-18)).
+A model is at its worst there (the smile of a 0DTE chain is steep and moves by the minute), so
+strategy 18 ([18-short-dte.md](strategies/18-short-dte.md)) is tested on those real prices, with
+a cent a leg each way over the trade price.
+
 Until the snapshots cover a year or more, strategies are tested with a model: Black-Scholes at
 the VIX (or the stock's implied volatility, where its history is long enough), with a skew
 adjustment for strikes away from the money and costs charged on the spread. The stored chains

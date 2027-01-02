@@ -4,7 +4,7 @@ import { FidelityFreshness } from "../components/broker";
 import { GrowthChart, useThemeColors } from "../components/charts";
 import { BarList, Card, Delta, Empty, ErrorBanner, go, Loading, Stat, StatsTable, SubNav } from "../components/ui";
 import { money, pct, signedMoney } from "../format";
-import type { LiveState } from "../live";
+import { atSyncNote, type LiveState } from "../live";
 import type { Performance, Portfolio as PortfolioData, Positions as PositionsData } from "../types";
 import PositionsView, { CashNote, ExposureCard } from "./Positions";
 import RiskView from "./Risk";
@@ -39,6 +39,7 @@ export default function Portfolio({ live, sub, detail }: { live: LiveState; sub:
   }
   const pnl = p.pnl;
   const total = live.portfolio?.value ?? p.total_value ?? null;
+  const atSync = atSyncNote(live.portfolio);
   const t = pos?.totals;
   const options = pos?.positions.filter((x) => x.kind === "option").length ?? 0;
   const reload = () => {
@@ -54,7 +55,7 @@ export default function Portfolio({ live, sub, detail }: { live: LiveState; sub:
         <Stat
           label="Account value"
           value={money(total)}
-          sub={live.portfolio ? <><Delta value={live.portfolio.day_pnl} kind="money" /> today, live</> : "at the last sync"}
+          sub={live.portfolio ? <><Delta value={live.portfolio.day_pnl} kind="money" /> today, live{atSync && <><br />{atSync}</>}</> : "at the last sync"}
         />
         <Stat
           label="Total P&L"

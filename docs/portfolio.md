@@ -59,6 +59,23 @@ Fidelity data reaches the platform through SnapTrade, which keeps its own copy:
   needed: every sync reads live positions, so the button just syncs and says so.
 - The tabs say how current the data is: when positions were last pulled from Fidelity, the
   last day of transactions, and when the platform last synced.
+- **The account value** is Fidelity's total as of the sync, taken from the connection's own
+  accounts list: SnapTrade's list of all accounts carries a once-a-day copy of the total, whatever
+  the plan, which on the real-time plan lags the live positions by a day (and the cash, taken as
+  total less holdings, absorbed the gap). SnapTrade rounds the total to the dollar; when the cash
+  and the holdings add up to it within that, their exact sum is used. Between syncs the dashboard
+  moves each stock from the price Fidelity valued it at in that sync to its live price; today's
+  P&L counts from the last close before today, re-read as the day turns (a server left running
+  for days used to measure both from the day it started).
+- **Why it can still differ from Fidelity's figure between syncs.** Right after a sync the two
+  agree to the cent. After it, the stocks move with Alpaca's trades (the IEX feed on the free
+  plan: a fraction of the market's volume, so a thin name can sit a few cents off the consolidated
+  last price), while the options and anything else without a live price stay at the sync's prices
+  until the next sync (every hour on trading days, 07:30 to 22:30 New York time). The Account
+  value tile says how much of the value that is ("$450 of it at the 3:26 PM sync's prices"), and
+  the side panel lists each account's own figure at the sync under the live total. A trade older
+  than the sync never overrides the sync's price: before, a holding that hadn't traded on the feed
+  since (or once the feed's hours ended) kept moving the value back to its older trade.
 - A pending trade has the quantity and, for a buy, the price paid (from the change in the
   position's cost). Its realized P&L comes with the real transaction the next day.
 

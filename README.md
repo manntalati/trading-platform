@@ -153,6 +153,7 @@ portfolio, ranked by a model instead of by 12-1 momentum.
 | 14 | Timing by a rule bred by the grammar search | [14-rule-timing.md](docs/strategies/14-rule-timing.md) |
 | 15 | The first 5-minute candle against the 12 EMA, and which tickers to day trade it on (research) | [15-open-ema.md](docs/strategies/15-open-ema.md) |
 | 17 | IBS mean reversion on QQQ (Pagonidis): hold one session after a close near the day's low | [17-ibs.md](docs/strategies/17-ibs.md) |
+| 18 | 0DTE and 1DTE vertical spreads on SPY and QQQ, bullish or bearish, on real 5-minute option bars (research) | [18-short-dte.md](docs/strategies/18-short-dte.md) |
 
 ## Machine learning
 

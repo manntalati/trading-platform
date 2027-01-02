@@ -4,6 +4,7 @@ import { money, nyTime, pct, signedMoney, timeAgo } from "../format";
 import type {
   DealerGamma,
   JobsStatus,
+  LivePortfolio,
   MarketRegime,
   PaperStatus,
   Portfolio,
@@ -126,7 +127,7 @@ function days(v: number | null | undefined) {
 
 // -- the panels ---------------------------------------------------------------------------------
 
-type PanelProps = { open: boolean; onToggle: (open: boolean) => void };
+type PanelProps = { open: boolean; onToggle: (open: boolean) => void; live?: LivePortfolio | null };
 
 export function AccountPanel(p: PanelProps) {
   const portfolio = useApi<Portfolio>("/api/portfolio", 120_000);
@@ -134,6 +135,8 @@ export function AccountPanel(p: PanelProps) {
   const d = portfolio.data;
   const totals = positions.data?.totals;
   const problems = d?.freshness?.problems ?? [];
+  const live = d?.synced ? p.live : null; // the value now, as the Home and Portfolio tiles show it
+  const today = live ? live.day_pnl : totals?.day_pnl;
   return (
     <RailPanel
       id="account"
@@ -141,16 +144,22 @@ export function AccountPanel(p: PanelProps) {
       href="#/portfolio"
       {...p}
       source={portfolio}
-      summary={d?.synced ? <span className="mono">{money(d.total_value)}</span> : <span className="muted">not synced</span>}
+      summary={d?.synced ? <span className="mono">{money(live?.value ?? d.total_value)}</span> : <span className="muted">not synced</span>}
     >
       {!d?.synced && <RailRow label="Link Fidelity" value="tp-broker link" />}
       {d?.synced && (
         <>
-          {totals && <RailRow label="Today" value={<span className={totals.day_pnl >= 0 ? "up" : "down"}>{signedMoney(totals.day_pnl)}</span>} />}
+          {today != null && <RailRow label="Today" value={<span className={today >= 0 ? "up" : "down"}>{signedMoney(today)}</span>} />}
           {totals && <RailRow label="Unrealized" value={<span className={totals.pnl >= 0 ? "up" : "down"}>{signedMoney(totals.pnl)}</span>} />}
           <RailRow label="Cash" value={money(d.cash)} />
           {d.accounts.map((a) => (
-            <RailRow key={`${a.source}${a.account_number_masked}`} icon="▣" label={`${a.institution ?? a.source} ${a.account_number_masked ?? ""}`} value={money(a.total_value)} href="#/portfolio" />
+            <RailRow
+              key={`${a.source}${a.account_number_masked}`}
+              icon="▣"
+              label={`${a.institution ?? a.source} ${a.account_number_masked ?? ""}${live ? " at the sync" : ""}`}
+              value={money(a.total_value)}
+              href="#/portfolio"
+            />
           ))}
           <RailRow
             icon={<Dot tone={problems.length ? "critical" : "good"} />}
@@ -443,12 +452,12 @@ const PANELS = [
   { id: "system", Panel: SystemPanel, open: false },
 ] as const;
 
-export function Rail() {
+export function Rail(props: { live?: LivePortfolio | null }) {
   const [open, setOpen] = useRailOpen();
   return (
     <aside className="rail" aria-label="Summary panels">
       {PANELS.map(({ id, Panel, open: initial }) => (
-        <Panel key={id} open={open[id] ?? initial} onToggle={(v) => setOpen(id, v)} />
+        <Panel key={id} open={open[id] ?? initial} onToggle={(v) => setOpen(id, v)} live={props.live} />
       ))}
     </aside>
   );

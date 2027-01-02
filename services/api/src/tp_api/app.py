@@ -9,11 +9,13 @@ import secrets
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
+import pandas as pd
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -33,8 +35,9 @@ from tp_api.live import (
 )
 from tp_api.positions import AlpacaMarketData, MarketData
 from tp_api.scheduler import Scheduler, start_in_background
+from tp_core.calendar import NEW_YORK
 from tp_core.config import MissingCredentialsError, Settings
-from tp_core.portfolio import MARKET_KINDS, holdings_table, latest_snapshot
+from tp_core.portfolio import CASH_KIND, MARKET_KINDS, holdings_table, latest_snapshot
 
 log = logging.getLogger(__name__)
 DASHBOARD_DIST = Path(__file__).resolve().parents[4] / "apps" / "dashboard" / "dist"
@@ -61,29 +64,19 @@ def build_hub(settings: Settings, mode: QuoteMode, interval: float = 1.0) -> Liv
     # Option underlyings too: their price shows how far each contract is from its strike.
     underlyings = table[table["kind"] == "option"]["underlying"].dropna()
     symbols = list(dict.fromkeys([*held["symbol"], *underlyings, *ctx.universes.watchlist]))
-    prices = ctx.prices(None)
-    last = prices.ffill().iloc[-1] if not prices.empty else None
-    prev_close: dict[str, float] = (
-        {str(s): float(v) for s, v in last.items() if s in symbols and v == v}
-        if last is not None
-        else {}
-    )
-    positions, static_value, as_of = hub_portfolio(ctx, prev_close)
+    now = now_utc()
+    today = now.astimezone(NEW_YORK).date()
+    prev_close = ctx.last_closes(symbols, before=today)
+    book = hub_portfolio(ctx, prev_close)
     source: QuoteSource
     if mode is QuoteMode.fake:
         source = FakeQuoteSource(prev_close, interval=interval / 2)
     else:
         key, secret = settings.require_alpaca_keys()
         source = AlpacaQuoteSource(key, secret, feed=settings.quotes_feed)
-    hub = LiveHub(
-        source,
-        symbols,
-        prev_close=prev_close,
-        positions=positions,
-        static_value=static_value,
-        interval=interval,
-    )
-    hub.portfolio_as_of = as_of
+    hub = LiveHub(source, symbols, prev_close=prev_close, positions=[], interval=interval)
+    book.load(hub)
+    hub.closes_day, hub.closes_at = today, now
     return hub
 
 
@@ -98,36 +91,80 @@ def build_market_data(settings: Settings, mode: QuoteMode) -> MarketData | None:
         return None
 
 
-def hub_portfolio(
-    ctx: queries.Context, prev_close: dict[str, float]
-) -> tuple[list[Position], float, object]:
-    """Positions valued live (those with a reference close), the rest of the account's value
-    held at the broker's price, and which snapshot this is."""
+@dataclass(frozen=True)
+class HubPortfolio:
+    """The account as the live hub values it, from the newest brokerage snapshot."""
+
+    positions: list[Position]  # the holdings with a market price, to be valued live
+    static_value: float  # the rest of the account's value: cash, options, anything unpriced
+    held_value: float  # that rest without the cash: valued at the sync's prices until the next
+    as_of: object  # which snapshot this is (its newest taken_at)
+    marked_at: datetime | None  # when the broker priced the holdings, in UTC
+
+    def load(self, hub: LiveHub) -> None:
+        hub.set_portfolio(self.positions, self.static_value, self.as_of,
+                          held_value=self.held_value, marked_at=self.marked_at)  # fmt: skip
+
+
+def hub_portfolio(ctx: queries.Context, prev_close: dict[str, float]) -> HubPortfolio:
+    """The holdings with a market price, to be valued live, and the rest of the account's value
+    (cash, options, anything unpriced), held as the broker had it; and which snapshot this is.
+
+    Each holding moves from the price the broker valued it at in that snapshot, not from a close
+    in the lake: those are different days whenever the bars or the server's start are older
+    than the sync, and the gap would be counted in the value (twice, for each day it lasted)."""
     snap = latest_snapshot(ctx.lake)
     if snap.empty:
-        return [], 0.0, None
+        return HubPortfolio([], 0.0, 0.0, None, None)
     table = holdings_table(snap, ctx.classifier)
-    held = table[table["kind"].isin(MARKET_KINDS)]
+    live = table["kind"].isin(MARKET_KINDS) & table["price"].notna()
     positions = [
-        Position(str(r["symbol"]), float(r["quantity"]), prev_close[str(r["symbol"])])
-        for _, r in held.iterrows()
-        if str(r["symbol"]) in prev_close
-    ]
-    live_value = sum(p.quantity * p.prev_close for p in positions)
-    return positions, snap.total_value - live_value, snap.accounts["taken_at"].max()
+        Position(str(r["symbol"]), float(r["quantity"]), float(r["price"]),
+                 prev_close.get(str(r["symbol"])))
+        for _, r in table[live].iterrows()
+        if float(r["quantity"])
+    ]  # fmt: skip
+    marked = sum(p.quantity * p.mark for p in positions)
+    rest = table[~live & (table["kind"] != CASH_KIND)]["market_value"]
+    taken = snap.accounts["taken_at"].max()
+    stamp = pd.Timestamp(taken) if pd.notna(taken) else None
+    if stamp is not None and stamp.tzinfo is None:
+        stamp = stamp.tz_localize(UTC)
+    return HubPortfolio(
+        positions=positions,
+        static_value=snap.total_value - marked,
+        held_value=float(rest.sum()),  # NaN (unpriced) counts as nothing, as in the total
+        as_of=taken,
+        marked_at=stamp.to_pydatetime() if stamp is not None else None,
+    )
 
 
-def update_hub_portfolio(app: FastAPI) -> None:
-    """Re-read the positions if a sync stored a newer snapshot (from the dashboard or cron)."""
+CLOSES_TTL = timedelta(hours=1)  # re-read the reference closes this often (the bars may land late)
+
+
+def update_hub_portfolio(app: FastAPI, now: datetime | None = None) -> None:
+    """Re-read the positions if a sync stored a newer snapshot (from the dashboard or cron), and
+    the reference closes when the day turns (or the last read is an hour old): a server left
+    running for days otherwise measures "today" from the day it started."""
     hub: LiveHub | None = app.state.hub
     if hub is None:
         return
     ctx = queries.Context(app.state.settings)
+    now = now or now_utc()
+    today = now.astimezone(NEW_YORK).date()
+    if hub.closes_day != today or hub.closes_at is None or now - hub.closes_at >= CLOSES_TTL:
+        symbols = [*hub.symbols, *(p.symbol for p in hub.positions)]
+        hub.set_closes(ctx.last_closes(symbols, before=today), today, now)
     snap_at = latest_snapshot(ctx.lake).accounts["taken_at"].max()
     if hub.portfolio_as_of is not None and snap_at == hub.portfolio_as_of:
         return
-    positions, static_value, as_of = hub_portfolio(ctx, hub.prev_close)
-    hub.set_portfolio(positions, static_value, as_of)
+    book = hub_portfolio(ctx, hub.prev_close)
+    new = [p.symbol for p in book.positions if p.prev_close is None]
+    if new:  # bought since the closes were read: theirs too
+        hub.prev_close.update(ctx.last_closes(new, before=today))
+        for p in book.positions:
+            p.prev_close = hub.prev_close.get(p.symbol)
+    book.load(hub)
 
 
 def create_app(
